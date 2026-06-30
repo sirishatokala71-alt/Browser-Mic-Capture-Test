@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>T10 - Browser Mic Capture Compatibility Test</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 40px auto; padding: 0 20px; color: #222; }
+  h1 { font-size: 1.4rem; }
+  button { padding: 10px 18px; font-size: 1rem; cursor: pointer; border-radius: 6px; border: 1px solid #888; background: #f5f5f5; }
+  button:hover { background: #eaeaea; }
+  #status { margin-top: 16px; font-weight: bold; }
+  #error { color: #b00020; margin-top: 10px; white-space: pre-wrap; }
+  pre#output { background: #111; color: #0f0; padding: 14px; border-radius: 8px; overflow-x: auto; margin-top: 16px; }
+  audio { margin-top: 16px; width: 100%; }
+  .hint { color: #666; font-size: 0.9rem; }
+</style>
+</head>
+<body>
+
+<h1>T10 — Browser Mic Capture Compatibility Test</h1>
+<p class="hint">Tests <code>getUserMedia()</code> + <code>MediaRecorder</code> support, logs the actual codec/MIME type used, and handles permission-denied gracefully.</p>
+
+<button id="startBtn">🎙️ Start Recording (5s)</button>
+<div id="status">Status: idle</div>
+<div id="error"></div>
+<audio id="playback" controls style="display:none;"></audio>
+<pre id="output" style="display:none;"></pre>
+
+<script>
+const startBtn = document.getElementById('startBtn');
+const statusEl = document.getElementById('status');
+const errorEl = document.getElementById('error');
+const outputEl = document.getElementById('output');
+const playbackEl = document.getElementById('playback');
+
+// Candidate MIME types to try, in order of preference.
+// Different browsers support different subsets of these.
+const CANDIDATE_MIME_TYPES = [
+  'audio/webm;codecs=opus',
+  'audio/webm',
+  'audio/ogg;codecs=opus',
+  'audio/mp4',          // Safari often only supports this
+  'audio/mp4;codecs=mp4a.40.2',
+  '' // let the browser pick its own default if none of the above are supported
+];
+
+function pickSupportedMimeType() {
+  if (typeof MediaRecorder === 'undefined') return null;
+  for (const type of CANDIDATE_MIME_TYPES) {
+    if (type === '' || MediaRecorder.isTypeSupported(type)) {
+      return type;
+    }
+  }
+  return null;
+}
+
+function detectBrowserName() {
+  const ua = navigator.userAgent;
+  if (ua.includes('Edg/')) return 'Edge';
+  if (ua.includes('Chrome/') && !ua.includes('OPR/')) return 'Chrome';
+  if (ua.includes('OPR/')) return 'Opera';
+  if (ua.includes('Firefox/')) return 'Firefox';
+  if (ua.includes('Safari/') && !ua.includes('Chrome/')) return 'Safari';
+  return 'Unknown';
+}
+
+function showResult(result) {
+  outputEl.style.display = 'block';
+  outputEl.textContent = JSON.stringify(result, null, 2);
+}
+
+function showError(message, permissionStatus) {
+  errorEl.textContent = '⚠️ ' + message;
+  statusEl.textContent = 'Status: error';
+  showResult({
+    browser: detectBrowserName(),
+    mime_type: null,
+    permission_status: permissionStatus || 'error'
+  });
+}
+
+startBtn.addEventListener('click', async () => {
+  errorEl.textContent = '';
+  outputEl.style.display = 'none';
+  statusEl.textContent = 'Status: requesting microphone permission...';
+
+  // Basic feature support check first
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showError('getUserMedia() is not supported in this browser.', 'unsupported');
+    return;
+  }
+  if (typeof MediaRecorder === 'undefined') {
+    showError('MediaRecorder is not supported in this browser.', 'unsupported');
+    return;
+  }
+
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (err) {
+    // Permission denied or device error - handle gracefully, no crash
+    let status = 'denied';
+    let msg = 'Microphone permission was denied or unavailable.';
+    if (err.name === 'NotFoundError') { status = 'no_device'; msg = 'No microphone device was found.'; }
+    if (err.name === 'NotAllowedError') { status = 'denied'; msg = 'Microphone permission was denied by the user or browser policy.'; }
+    showError(msg + ' (' + err.name + ')', status);
+    return;
+  }
+
+  statusEl.textContent = 'Status: permission granted, recording for 5 seconds...';
+
+  const mimeType = pickSupportedMimeType();
+  let recorder;
+  try {
+    recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+  } catch (err) {
+    showError('Failed to create MediaRecorder: ' + err.message, 'recorder_error');
+    stream.getTracks().forEach(t => t.stop());
+    return;
+  }
+
+  const chunks = [];
+  recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+
+  recorder.onstop = () => {
+    stream.getTracks().forEach(t => t.stop());
+    const actualType = recorder.mimeType || mimeType || 'unknown';
+    const blob = new Blob(chunks, { type: actualType });
+    const url = URL.createObjectURL(blob);
+    playbackEl.src = url;
+    playbackEl.style.display = 'block';
+
+    statusEl.textContent = 'Status: done';
+    showResult({
+      browser: detectBrowserName(),
+      mime_type: actualType,
+      permission_status: 'granted'
+    });
+  };
+
+  recorder.onerror = (e) => {
+    showError('Recording error: ' + (e.error ? e.error.message : 'unknown'), 'recorder_error');
+    stream.getTracks().forEach(t => t.stop());
+  };
+
+  recorder.start();
+  setTimeout(() => {
+    if (recorder.state !== 'inactive') recorder.stop();
+  }, 5000);
+});
+</script>
+
+</body>
+</html>
